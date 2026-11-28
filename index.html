@@ -1151,9 +1151,10 @@ const cellRaw = (entry, code) => (entry[code] || []).join('; ');
 const cellHas = (entry, code) => !!(entry[code] && entry[code].length && entry[code][0]);
 
 // Parses a user-typed semicolon-separated string into a variant array.
-// Accepts both the ASCII semicolon (;) and the Arabic semicolon (؛, U+061B),
-// since Arabic variants are often typed with an Arabic keyboard.
-const parseVariants = str => str.split(/[;؛]/).map(s => normArLookalikes(s.trim())).filter(Boolean);
+// Accepts the ASCII semicolon (;), the Arabic semicolon (؛, U+061B) for Arabic
+// keyboards, and the full-width semicolon (；, U+FF1B), which is the idiomatic
+// semicolon in Chinese (and other CJK) text.
+const parseVariants = str => str.split(/[;؛；]/).map(s => normArLookalikes(s.trim())).filter(Boolean);
 
 // Sets a cell from a plain string (single variant) or semicolon-separated string.
 function cellSet(entry, code, rawStr) {
@@ -1976,7 +1977,8 @@ function showImportPrompt(callback){
 }
 
 function exportGlossaryCSV(){
-  // Empty glossary → a header-only CSV template the user can fill in and re-import.
+  // Empty glossary → a CSV template (header + one sample row) to fill in and re-import.
+  // CSV carries no styling, so there's no bold header here — that's XLSX/DOCX only.
   // Column order follows the Glossary tab's display order. Hidden columns are
   // still exported: hiding is a view preference, not a data change.
   // The BOM prefix is what makes Excel read the file as UTF-8 (without it,
@@ -2000,21 +2002,13 @@ function exportGlossaryCSV(){
 // user cancel is silent. Safari/Firefox have no such API, so they take the same
 // fallback \u2014 the previous behaviour \u2014 downloading to the browser's default
 // location with the computed filename.
-async function saveBlob(blob,filename,pickerTypes){
-  if(window.showSaveFilePicker){
-    try{
-      const opts={suggestedName:filename};
-      if(pickerTypes)opts.types=pickerTypes;
-      const handle=await window.showSaveFilePicker(opts);
-      const w=await handle.createWritable();
-      await w.write(blob);
-      await w.close();
-      return;
-    }catch(err){
-      if(err&&err.name==='AbortError')return;   // user cancelled the dialog
-      /* any other error (e.g. picker blocked) \u2192 fall through to classic download */
-    }
-  }
+// Saves straight to the browser's default download location via a classic download
+// link. We deliberately do NOT use the File System Access picker (showSaveFilePicker):
+// it pops a "Save As" dialog and shows the browser's "this site can see the edits you
+// make" warning (the permission notice for that API). The download link has neither \u2014
+// it just drops the file in Downloads (or wherever the browser is set to save).
+// pickerTypes is accepted for call-site compatibility but no longer used.
+function saveBlob(blob,filename,pickerTypes){
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
   a.download=filename;
@@ -2025,15 +2019,20 @@ async function saveBlob(blob,filename,pickerTypes){
 // ── Shared export matrix + XLSX / DOCX writers (offline, via bundled fflate) ───
 // Column order follows the Glossary tab's display order; hidden columns are still
 // exported (hiding is a view preference, not a data change). When the glossary is
-// empty, rows is [] and every exporter emits a header-only TEMPLATE the user can
-// fill in and re-import. normArLookalikes guarantees the Arabic ي/ك on the way out.
+// EMPTY, every exporter emits a TEMPLATE: the header row plus one sample row showing
+// the "canonical; variant" shape in each column's own language, so the user can see
+// the format and fill in from there. normArLookalikes guarantees the Arabic ي/ك on
+// real data. The sample separators match what the importer splits on — ';' for
+// Latin/Cyrillic, '؛' for Arabic, '；' for Chinese — so a filled-in template
+// round-trips cleanly.
+const GLOSS_SAMPLE={en:'term; acronym',fr:'terme; acronyme',es:'término; acrónimo',ru:'термин; аббревиатура',zh:'术语；缩写',ar:'المصطلح؛ المرادف'};
 function glossaryExportMatrix(){
   const langs=workingLangs.length?gmOrderedLangs():workingLangList();
-  return {
-    langs,
-    header:langs.map(l=>l.name),
-    rows:glossary.map(e=>langs.map(l=>normArLookalikes(cellRaw(e,l.code))))
-  };
+  const isTemplate=glossary.length===0;
+  const rows=isTemplate
+    ? [langs.map(l=>GLOSS_SAMPLE[l.code]||'')]
+    : glossary.map(e=>langs.map(l=>normArLookalikes(cellRaw(e,l.code))));
+  return {langs,header:langs.map(l=>l.name),rows,isTemplate};
 }
 // Default name: the imported glossary's filename, else "glossary". Sanitized.
 function exportBaseName(){
@@ -2046,19 +2045,44 @@ function xlColLetter(i){let s='';i++;while(i>0){const m=(i-1)%26;s=String.fromCh
 // Text is carried inline (xlsx inlineStr / docx runs), so no shared-string or style
 // parts are needed. One cell = one language's variants joined with "; ".
 function exportGlossaryXLSX(){
-  const {header,rows}=glossaryExportMatrix();
+  const {langs,header,rows}=glossaryExportMatrix();
   const all=[header,...rows];
+  // Style index per cell by (header?, RTL column?): 0 normal, 1 bold, 2 RTL, 3 bold+RTL.
+  // RTL columns (Arabic) get readingOrder=2 so the whole column reads right-to-left.
   const sheetRows=all.map((r,ri)=>{
-    const cells=r.map((v,ci)=>`<c r="${xlColLetter(ci)}${ri+1}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`).join('');
+    const isHeader=ri===0;
+    const cells=r.map((v,ci)=>{
+      const rtl=!!(langs[ci]&&langs[ci].rtl);
+      const sIdx=isHeader?(rtl?3:1):(rtl?2:0);
+      const st=sIdx?` s="${sIdx}"`:'';
+      return `<c r="${xlColLetter(ci)}${ri+1}"${st} t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;
+    }).join('');
     return `<row r="${ri+1}">${cells}</row>`;
   }).join('');
   const sheet=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`+
     `<worksheet xmlns="${X_SNS}"><sheetData>${sheetRows}</sheetData></worksheet>`;
+  // Styles part: font 0 = normal, 1 = bold. cellXfs 0 = plain, 1 = bold, 2 = RTL,
+  // 3 = bold + RTL (readingOrder 2 = right-to-left).
+  const styles=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`+
+    `<styleSheet xmlns="${X_SNS}">`+
+    `<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>`+
+    `<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>`+
+    `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>`+
+    `<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`+
+    `<cellXfs count="4">`+
+      `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`+
+      `<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>`+
+      `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment readingOrder="2"/></xf>`+
+      `<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment readingOrder="2"/></xf>`+
+    `</cellXfs>`+
+    `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>`+
+    `</styleSheet>`;
   const contentTypes=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`+
     `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`+
     `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>`+
     `<Default Extension="xml" ContentType="application/xml"/>`+
     `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>`+
+    `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`+
     `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`+
     `</Types>`;
   const rootRels=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`+
@@ -2070,12 +2094,14 @@ function exportGlossaryXLSX(){
   const wbRels=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`+
     `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`+
     `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>`+
+    `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`+
     `</Relationships>`;
   const zip=fflate.zipSync({
     '[Content_Types].xml':fflate.strToU8(contentTypes),
     '_rels/.rels':fflate.strToU8(rootRels),
     'xl/workbook.xml':fflate.strToU8(workbook),
     'xl/_rels/workbook.xml.rels':fflate.strToU8(wbRels),
+    'xl/styles.xml':fflate.strToU8(styles),
     'xl/worksheets/sheet1.xml':fflate.strToU8(sheet)
   });
   const blob=new Blob([zip],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
@@ -2083,20 +2109,34 @@ function exportGlossaryXLSX(){
 }
 function exportGlossaryDOCX(){
   const {langs,header,rows}=glossaryExportMatrix();
-  const cell=(text,rtl)=>
-    `<w:tc><w:tcPr><w:tcW w:w="0" w:type="auto"/></w:tcPr>`+
-    `<w:p>${rtl?'<w:pPr><w:bidi/></w:pPr>':''}<w:r>${rtl?'<w:rPr><w:rtl/></w:rPr>':''}`+
-    `<w:t xml:space="preserve">${xmlEsc(text)}</w:t></w:r></w:p></w:tc>`;
+  const n=langs.length||1;
+  // Same formatting for template AND real glossary: table fills the page's text width
+  // with equal columns (tcW/tblW in fiftieths of a percent, 5000 = 100%), every cell
+  // is centered horizontally (w:jc) and vertically (w:vAlign), header runs are bold.
+  const tcw=`<w:tcW w:w="${Math.floor(5000/n)}" w:type="pct"/>`;
+  const cell=(text,rtl,bold)=>{
+    // Bold needs BOTH w:b (Latin/Cyrillic/CJK) and w:bCs (complex scripts, i.e. Arabic),
+    // or Arabic text stays un-bolded. RTL cells also get w:rtl on the run.
+    const rpr=(bold||rtl)?`<w:rPr>${bold?'<w:b/><w:bCs/>':''}${rtl?'<w:rtl/>':''}</w:rPr>`:'';
+    // Centered horizontally via w:jc; vertical centering is on the cell (w:vAlign, in
+    // tcPr). w:spacing after=0 removes Word's default 8pt space-after inside cells.
+    // Schema order within w:pPr: bidi, then spacing, then jc.
+    const ppr=`<w:pPr>${rtl?'<w:bidi/>':''}<w:spacing w:after="0"/><w:jc w:val="center"/></w:pPr>`;
+    return `<w:tc><w:tcPr>${tcw}<w:vAlign w:val="center"/></w:tcPr><w:p>${ppr}<w:r>${rpr}<w:t xml:space="preserve">${xmlEsc(text)}</w:t></w:r></w:p></w:tc>`;
+  };
   const rowXml=cells=>`<w:tr>${cells}</w:tr>`;
-  const headerRow=rowXml(header.map((h,i)=>cell(h,langs[i]&&langs[i].rtl)).join(''));
-  const bodyRows=rows.map(r=>rowXml(r.map((v,i)=>cell(v,langs[i]&&langs[i].rtl)).join(''))).join('');
-  const grid=`<w:tblGrid>${langs.map(()=>'<w:gridCol w:w="2400"/>').join('')}</w:tblGrid>`;
+  const headerRow=rowXml(header.map((h,i)=>cell(h,langs[i]&&langs[i].rtl,true)).join(''));
+  const bodyRows=rows.map(r=>rowXml(r.map((v,i)=>cell(v,langs[i]&&langs[i].rtl,false)).join(''))).join('');
+  const colW=Math.floor(9360/n);
+  const grid=`<w:tblGrid>${langs.map(()=>`<w:gridCol w:w="${colW}"/>`).join('')}</w:tblGrid>`;
+  const tblW='<w:tblW w:w="5000" w:type="pct"/>';
+  const layout='<w:tblLayout w:type="fixed"/>';
   const borders=`<w:tblBorders>`+
     ['top','left','bottom','right','insideH','insideV'].map(s=>`<w:${s} w:val="single" w:sz="4" w:space="0" w:color="auto"/>`).join('')+
     `</w:tblBorders>`;
   const doc=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`+
     `<w:document xmlns:w="${W_NS}"><w:body>`+
-    `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/>${borders}</w:tblPr>${grid}${headerRow}${bodyRows}</w:tbl>`+
+    `<w:tbl><w:tblPr>${tblW}${layout}${borders}</w:tblPr>${grid}${headerRow}${bodyRows}</w:tbl>`+
     `<w:sectPr/></w:body></w:document>`;
   const contentTypes=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`+
     `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`+
