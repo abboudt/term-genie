@@ -1,4 +1,8 @@
 <!DOCTYPE html>
+<!--
+Term Genie
+Copyright (c) 2026 Tarek Abboud. All rights reserved. Unauthorized copying, modification, reuse, or redistribution of this source, in whole or in part, is prohibited without written permission.
+-->
 <html lang="en">
 <head>
 <meta charset="UTF-8"/>
@@ -217,6 +221,11 @@ input[type=file]{display:none;}
 
 /* ══ WORKSPACE ══ */
 .workspace{flex:1;overflow:hidden;display:flex;flex-direction:row;min-height:0;}
+/* Small, unobtrusive copyright footer — muted/secondary text, centered, pinned below
+   the workspace as a non-shrinking row. Presentation only; no behavioural hooks. */
+.app-footer{flex-shrink:0;text-align:center;padding:5px 12px;font-size:11px;line-height:1.4;color:var(--text-3);background:var(--bg);border-top:1px solid var(--border);}
+.app-footer a{color:inherit;text-decoration:none;}
+.app-footer a:hover{color:var(--text-2);text-decoration:underline;}
 .main-col{flex:1;display:flex;flex-direction:column;overflow:hidden;background:var(--bg);min-width:0;}
 
 /* ── Segmented sub-navigation (Parallel / Aligned) ── */
@@ -867,6 +876,8 @@ table.gm-table td{vertical-align:top;}
     </div>
   </div>
 </div>
+
+<footer class="app-footer">Term Genie © 2026 Tarek Abboud · All rights reserved · <a href="https://github.com/abboudt/term-genie" target="_blank" rel="noopener noreferrer">https://github.com/abboudt/term-genie</a></footer>
 
 <input type="file" id="pane-file-input" accept=".pdf,.doc,.docx,.odt,.txt" onchange="onPaneFileChange(event)">
 
