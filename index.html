@@ -4529,7 +4529,7 @@ function clearAligned(){
 
 // One cell's highlighted inner HTML — reuses the shared matcher + renderer.
 function alignedCellInner(ri,code){
-  const text=cellCanonical(aligned.rows[ri]||{},code);
+  const text=(aligned.rows[ri]||{})[code]||'';   // aligned cells are plain strings (one segment), not variant arrays
   if(!text)return'';
   const cellManual=aligned.manualLinks.filter(l=>l.row===ri&&l.lang===code);
   const pd=aligned.pendingByLang[code];
@@ -4646,7 +4646,7 @@ function handleAlignedSelection(){
   const endNode=range.endContainer.nodeType===1?range.endContainer:range.endContainer.parentElement;
   if(!cell.contains(endNode))return;
   const ri=+cell.dataset.row, code=cell.dataset.lang;
-  const text=cellCanonical(aligned.rows[ri]||{},code);
+  const text=(aligned.rows[ri]||{})[code]||'';   // aligned cells are plain strings (one segment), not variant arrays
   if(!text)return;
   const {start,end,text:seg}=trimOffsets(text,
     getPlainTextOffset(cell,range.startContainer,range.startOffset),
